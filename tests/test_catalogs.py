@@ -1,0 +1,284 @@
+"""Unit tests for TAP client, Gaia/WISE query builders, adapters, and cross-matching."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+import pytest
+from astropy.table import MaskedColumn, Table
+from pyvo.dal.exceptions import DALServiceError
+
+from bluedwarf.catalogs import (
+    TAP_ENDPOINTS,
+    GaiaCatalog,
+    TapClient,
+    WiseCatalog,
+    astropy_table_to_polars,
+    build_allwise_cone_adql,
+    build_catwise_cone_adql,
+    build_gaia_allwise_adql,
+    build_gaia_cone_adql,
+    cache_path_for_query,
+    crossmatch_sky,
+    resolve_endpoint,
+)
+
+
+class _FakeTapResult:
+    def __init__(self, table: Table) -> None:
+        self._table = table
+
+    def to_table(self) -> Table:
+        return self._table
+
+
+class _FakeTapService:
+    def __init__(self, responses: list[Table | Exception]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _next(self, mode: str, query: str, kwargs: dict[str, Any]) -> _FakeTapResult:
+        self.calls.append((mode, query, kwargs))
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeTapResult(item)
+
+    def run_sync(self, query: str, **kwargs: Any) -> _FakeTapResult:
+        return self._next("sync", query, kwargs)
+
+    def run_async(self, query: str, **kwargs: Any) -> _FakeTapResult:
+        return self._next("async", query, kwargs)
+
+
+def test_resolve_endpoint_known_and_custom() -> None:
+    assert resolve_endpoint("gaia") == TAP_ENDPOINTS["gaia"]
+    assert resolve_endpoint("irsa") == TAP_ENDPOINTS["irsa"]
+
+    custom = resolve_endpoint("https://example.org/tap")
+    assert custom.url == "https://example.org/tap"
+
+    with pytest.raises(ValueError, match="Unknown TAP endpoint"):
+        resolve_endpoint("not-a-tap")
+
+
+def test_astropy_table_to_polars_handles_masks_bytes_and_endianness() -> None:
+    table = Table(
+        {
+            "source_id": np.array([101, 202], dtype=">i8"),
+            "designation": MaskedColumn([b"J0100+0200 ", b"J0200-0300"], mask=[False, True]),
+            "w3mpro": MaskedColumn([8.5, 99.9], mask=[False, True], dtype=np.float64),
+        }
+    )
+
+    df = astropy_table_to_polars(table)
+    assert df.shape == (2, 3)
+    assert df["source_id"].to_list() == [101, 202]
+    assert df["designation"].to_list() == ["J0100+0200", None]
+    assert df["w3mpro"].to_list() == [8.5, None]
+
+
+def test_astropy_table_to_polars_empty() -> None:
+    empty = Table({"ra": np.array([], dtype=np.float64), "dec": np.array([], dtype=np.float64)})
+    df = astropy_table_to_polars(empty)
+    assert df.is_empty()
+    assert df.columns == ["ra", "dec"]
+
+
+def test_tap_client_caches_parquet_and_supports_force_refresh(tmp_path: Path) -> None:
+    t1 = Table({"source_id": [1, 2], "ra": [10.0, 20.0]})
+    t2 = Table({"source_id": [3], "ra": [30.0]})
+    fake = _FakeTapService([t1, t2])
+    client = TapClient("gaia", cache_dir=tmp_path, service=fake)
+
+    adql = "SELECT TOP 2 source_id, ra FROM gaiadr3.gaia_source"
+    df1 = client.query(adql)
+    df2 = client.query("  SELECT   TOP 2 source_id, ra\nFROM gaiadr3.gaia_source ")
+
+    assert len(fake.calls) == 1
+    assert df1.equals(df2)
+    assert cache_path_for_query(tmp_path, TAP_ENDPOINTS["gaia"].url, adql).exists()
+
+    df3 = client.query(adql, force_refresh=True)
+    assert len(fake.calls) == 2
+    assert df3["source_id"].to_list() == [3]
+
+
+def test_tap_client_retries_transient_503_and_stops_on_400(tmp_path: Path) -> None:
+    sleep_delays: list[float] = []
+    t_ok = Table({"source_id": [42]})
+    fake = _FakeTapService(
+        [
+            DALServiceError("503 Server Error: Service Unavailable"),
+            DALServiceError("503 Server Error: Service Unavailable"),
+            t_ok,
+        ]
+    )
+    client = TapClient(
+        "gaia",
+        cache_dir=tmp_path,
+        max_retries=4,
+        backoff_seconds=0.5,
+        service=fake,
+        sleep_fn=sleep_delays.append,
+    )
+
+    df = client.query("SELECT TOP 1 source_id FROM gaiadr3.gaia_source", mode="async")
+    assert df["source_id"].to_list() == [42]
+    assert len(fake.calls) == 3
+    assert fake.calls[0][0] == "async"
+    assert sleep_delays == [0.5, 1.0]
+
+    # Non-transient 400 error must not be retried
+    bad_fake = _FakeTapService([DALServiceError("400 Bad Request: syntax error")])
+    bad_client = TapClient(
+        "gaia",
+        cache_dir=tmp_path,
+        max_retries=4,
+        service=bad_fake,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(DALServiceError, match="400 Bad Request"):
+        bad_client.query("SELECT BAD SYNTAX", cache=False)
+    assert len(bad_fake.calls) == 1
+
+
+def test_build_gaia_cone_adql_dr3_and_dr4() -> None:
+    adql = build_gaia_cone_adql(
+        266.4168,
+        -29.0078,
+        0.5,
+        release="gaiadr4",
+        limit=100,
+        min_parallax_mas=10.0,
+        min_parallax_over_error=5.0,
+        max_ruwe=1.4,
+        max_g_mag=18.0,
+    )
+    assert "SELECT TOP 100" in adql
+    assert "FROM gaiadr4.gaia_source AS g" in adql
+    assert "CIRCLE('ICRS', 266.41680000, -29.00780000, 0.50000000)" in adql
+    assert "g.parallax >= 10.0" in adql
+    assert "g.parallax_over_error >= 5.0" in adql
+    assert "g.ruwe <= 1.4" in adql
+    assert "g.phot_g_mean_mag <= 18.0" in adql
+
+    with pytest.raises(ValueError, match="ra_deg"):
+        build_gaia_cone_adql(400.0, 0.0, 1.0)
+    with pytest.raises(ValueError, match="Unsupported Gaia release"):
+        build_gaia_cone_adql(10.0, 10.0, 1.0, release="gaiadr99")
+
+
+def test_build_gaia_allwise_adql_filters_and_validation() -> None:
+    adql = build_gaia_allwise_adql(
+        ra_deg=56.75,
+        dec_deg=24.1167,
+        radius_deg=1.0,
+        limit=250,
+        min_parallax_mas=5.0,
+        require_w3=True,
+        require_w4=True,
+        clean_cc_flags=True,
+        max_ext_flag=0,
+        ph_qual_like="AAA%",
+    )
+    assert "INNER JOIN gaiadr3.allwise_best_neighbour AS xm" in adql
+    assert "INNER JOIN gaiadr1.allwise_original_valid AS w" in adql
+    assert "w.w3mpro IS NOT NULL" in adql
+    assert "w.w4mpro IS NOT NULL" in adql
+    assert "w.cc_flags = '0000'" in adql
+    assert "w.ext_flag <= 0" in adql
+    assert "w.ph_qual LIKE 'AAA%'" in adql
+
+    # gaiadr4 does not have a server-side allwise_best_neighbour table
+    with pytest.raises(ValueError, match="Unsupported Gaia release"):
+        build_gaia_allwise_adql(release="gaiadr4")
+
+    # Partial cone coordinates rejected
+    with pytest.raises(ValueError, match="all be set or all be None"):
+        build_gaia_allwise_adql(ra_deg=10.0)
+
+
+def test_build_wise_cone_adql_allwise_and_catwise() -> None:
+    allwise = build_allwise_cone_adql(
+        56.75,
+        24.1167,
+        0.25,
+        limit=200,
+        min_w3_snr=5.0,
+        min_w4_snr=3.0,
+        clean_cc_flags=True,
+        max_ext_flg=0,
+        ph_qual_like="AA%",
+    )
+    assert "FROM allwise_p3as_psd" in allwise
+    assert "w3snr >= 5.0" in allwise
+    assert "w4snr >= 3.0" in allwise
+    assert "cc_flags = '0000'" in allwise
+    assert "ext_flg <= 0" in allwise
+    assert "ph_qual LIKE 'AA%'" in allwise
+
+    catwise = build_catwise_cone_adql(
+        56.75,
+        24.1167,
+        0.5,
+        limit=300,
+        min_w1_snr=5.0,
+        min_w2_snr=5.0,
+        min_w1_minus_w2=0.8,
+        min_total_pm_arcsec_yr=0.2,
+        clean_cc_flags=True,
+    )
+    assert "FROM catwise_2020" in catwise
+    assert "(w1mpro - w2mpro) >= 0.8" in catwise
+    assert "SQRT(POWER(pmra, 2) + POWER(pmdec, 2)) >= 0.2" in catwise
+
+
+def test_gaia_and_wise_catalog_wrappers(tmp_path: Path) -> None:
+    gaia_tbl = Table({"source_id": [1], "ra": [56.75], "dec": [24.1167]})
+    gaia_fake = _FakeTapService([gaia_tbl])
+    gaia = GaiaCatalog(client=TapClient("gaia", cache_dir=tmp_path, service=gaia_fake))
+    res_g = gaia.cone_search(56.75, 24.1167, 0.1, limit=5)
+    assert res_g["source_id"].to_list() == [1]
+
+    wise_tbl = Table({"designation": ["J034700.00+240700.0"], "ra": [56.75], "dec": [24.1167]})
+    wise_fake = _FakeTapService([wise_tbl])
+    wise = WiseCatalog(client=TapClient("irsa", cache_dir=tmp_path, service=wise_fake))
+    res_w = wise.allwise_cone_search(56.75, 24.1167, 0.1, limit=5)
+    assert res_w["designation"].to_list() == ["J034700.00+240700.0"]
+
+
+def test_crossmatch_sky_matches_within_radius_and_prefixes_collisions() -> None:
+    gaia_df = pl.DataFrame(
+        {
+            "source_id": [1, 2, 3],
+            "ra": [10.0000, 20.0000, None],
+            "dec": [5.0000, -5.0000, 0.0],
+        }
+    )
+    # W_CLOSE is ~0.72 arcsec from source_id=1; W_FAR is ~36 arcsec from source_id=2
+    wise_df = pl.DataFrame(
+        {
+            "designation": ["W_CLOSE", "W_FAR"],
+            "ra": [10.0002, 20.0100],
+            "dec": [5.0000, -5.0000],
+            "w1mpro": [11.2, 12.5],
+        }
+    )
+
+    matched = crossmatch_sky(gaia_df, wise_df, max_sep_arcsec=2.0)
+    assert matched.height == 1
+    assert matched["source_id"].to_list() == [1]
+    assert matched["designation"].to_list() == ["W_CLOSE"]
+    assert "wise_ra" in matched.columns
+    assert "wise_dec" in matched.columns
+    assert matched["match_sep_arcsec"][0] < 1.0
+
+    # Empty input returns empty DataFrame with expected columns
+    empty_matched = crossmatch_sky(gaia_df.clear(), wise_df, max_sep_arcsec=2.0)
+    assert empty_matched.is_empty()
+    assert "match_sep_arcsec" in empty_matched.columns
+    assert "wise_ra" in empty_matched.columns
