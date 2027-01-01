@@ -61,3 +61,30 @@ def test_compute_space_density_upper_limit_for_null_blue_dwarf_survey() -> None:
     assert res.density_upper_limit_pc3 < 5.0e-8
     assert res.fraction_of_reference is not None
     assert res.fraction_of_reference < 1.0e-6
+
+
+def test_upper_limit_without_disk_scale_height_and_validation() -> None:
+    res_sphere = compute_space_density_upper_limit(
+        "black-dwarf",
+        n_detections=0,
+        distance_max_pc=100.0,
+        completeness=0.5,
+        scale_height_pc=None,
+    )
+    assert math.isclose(
+        res_sphere.effective_volume_pc3, 0.5 * res_sphere.geometric_volume_pc3, rel_tol=1e-9
+    )
+
+    with pytest.raises(ValueError, match="completeness"):
+        compute_space_density_upper_limit(
+            "blue-dwarf", n_detections=0, distance_max_pc=100.0, completeness=0.0
+        )
+    with pytest.raises(ValueError, match="Invalid distance bounds"):
+        spherical_shell_volume_pc3(50.0, distance_min_pc=60.0)
+    with pytest.raises(ValueError, match="scale_height_pc"):
+        disk_effective_volume_pc3(100.0, scale_height_pc=-10.0)
+    with pytest.raises(ValueError, match="sky_fraction"):
+        spherical_shell_volume_pc3(100.0, sky_fraction=1.5)
+    with pytest.raises(ValueError, match="min_abs_gal_lat_deg"):
+        spherical_shell_volume_pc3(100.0, min_abs_gal_lat_deg=95.0)
+

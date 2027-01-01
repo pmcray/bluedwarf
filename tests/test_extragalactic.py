@@ -45,3 +45,27 @@ def test_select_kardashev_iii_candidates_separates_normal_agn_and_k3() -> None:
     assert agn["galaxy_class"] == "agn_candidate"
     assert "wise_agn_wedge" in agn["contaminant_flags"]
     assert agn["k3_score"] < k3["k3_score"]
+
+
+def test_select_kardashev_iii_starburst_and_empty_inputs() -> None:
+    empty = pl.DataFrame(
+        schema={
+            "designation": pl.Utf8,
+            "w1mpro": pl.Float64,
+            "w2mpro": pl.Float64,
+            "w3mpro": pl.Float64,
+        }
+    )
+    res_empty = select_kardashev_iii_candidates(empty)
+    assert res_empty.is_empty()
+    assert "k3_score" in res_empty.columns
+
+    # Starburst / ULIRG with strong W2-W3 >= 3.8 and W3-W4 >= 2.4, below AGN W1-W2=0.8
+    sb = synthesize_k3_galaxy_row(designation="GAL_STARBURST", gamma=0.45)
+    sb["w2mpro"] = float(sb["w1mpro"]) - 0.35
+    sb["w3mpro"] = float(sb["w2mpro"]) - 4.2
+    sb["w4mpro"] = float(sb["w3mpro"]) - 2.9
+    res_sb = select_kardashev_iii_candidates(pl.DataFrame([sb]), fit_sed=True)
+    assert res_sb["galaxy_class"][0] == "starburst_or_ulirg"
+    assert "starburst_ulirg_dust" in res_sb["contaminant_flags"][0]
+

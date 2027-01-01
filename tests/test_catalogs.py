@@ -400,3 +400,55 @@ def test_simbad_classification_mirror_fallback_and_offline_vetting(tmp_path: Pat
     )
     offline_df = annotate_with_simbad(cand_df, simbad=dead, allow_offline_fallback=True)
     assert offline_df["simbad_category"].to_list() == ["simbad_unavailable", "simbad_unavailable"]
+
+
+def test_tap_client_retries_remote_disconnected_errors(tmp_path: Path) -> None:
+    from pyvo.dal.exceptions import DALFormatError
+
+    delays: list[float] = []
+    fake = _FakeTapService(
+        [
+            DALFormatError("ConnectionError: RemoteDisconnected"),
+            DALServiceError("Connection aborted: RemoteDisconnected"),
+            Table({"source_id": [777]}),
+        ]
+    )
+    client = TapClient(
+        "gaia",
+        cache_dir=tmp_path,
+        max_retries=4,
+        backoff_seconds=0.25,
+        service=fake,
+        sleep_fn=delays.append,
+    )
+    df = client.query("SELECT TOP 1 source_id FROM gaiadr3.gaia_source", cache=False)
+    assert df["source_id"].to_list() == [777]
+    assert delays == [0.25, 0.5]
+
+
+def test_gaia_indexed_id_enrichment_helpers(tmp_path: Path) -> None:
+    from bluedwarf.catalogs import build_gaia_allwise_by_ids_adql, build_gaia_tmass_by_ids_adql
+
+    aw_sql = build_gaia_allwise_by_ids_adql([11, 22])
+    assert "WHERE xm.source_id IN (11, 22)" in aw_sql
+    tm_sql = build_gaia_tmass_by_ids_adql([11, 22])
+    assert "WHERE txm.source_id IN (11, 22)" in tm_sql
+
+    fake = _FakeTapService(
+        [
+            Table({"source_id": [11], "w1mpro": [10.5]}),
+            Table({"source_id": [11], "j_m": [11.2]}),
+            Table({"source_id": [11], "teff_gspphot": [5600.0]}),
+        ]
+    )
+    gaia = GaiaCatalog(client=TapClient("gaia", cache_dir=tmp_path, service=fake))
+    aw = gaia.fetch_allwise_for_sources([11, 11])
+    tm = gaia.fetch_tmass_for_sources([11])
+    ap = gaia.fetch_astrophysical_parameters([11])
+    assert aw["w1mpro"].to_list() == [10.5]
+    assert tm["j_m"].to_list() == [11.2]
+    assert ap["teff_gspphot"].to_list() == [5600.0]
+    assert gaia.fetch_allwise_for_sources([]).is_empty()
+    assert gaia.fetch_tmass_for_sources([]).is_empty()
+    assert gaia.fetch_astrophysical_parameters([]).is_empty()
+

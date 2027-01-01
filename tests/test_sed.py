@@ -165,3 +165,57 @@ def test_build_seds_from_dataframe() -> None:
     seds = build_seds_from_dataframe(df)
     assert len(seds) == 2
     assert [s.source_id for s in seds] == [10, 11]
+
+
+def test_sed_edge_cases_and_validation() -> None:
+    # Unknown band rejected
+    with pytest.raises(ValueError, match="Unknown photometric band"):
+        Sed.from_mapping({"source_id": 1}, bands=("NOT_A_BAND",))
+
+    # Distance falls back to distance_gspphot when parallax is missing or negative
+    sed_fallback = Sed.from_mapping(
+        {
+            "source_id": 99,
+            "parallax": -0.5,
+            "distance_gspphot": 120.0,
+            "phot_g_mean_mag": 12.0,
+            "phot_rp_mean_mag": 11.4,
+        }
+    )
+    assert sed_fallback.distance_pc == 120.0
+    assert sed_fallback.get_point("G") is not None
+    assert sed_fallback.get_point("W4") is None
+
+    # Fitting with < 2 bands raises ValueError
+    one_band = Sed.from_mapping({"source_id": 1, "phot_g_mean_mag": 12.0})
+    with pytest.raises(ValueError, match="at least 2 photometric bands"):
+        fit_single_blackbody(one_band)
+
+    # Two-component fitting with < 4 bands raises ValueError
+    two_band = Sed.from_mapping(
+        {"source_id": 1, "phot_bp_mean_mag": 12.5, "phot_rp_mean_mag": 11.5}
+    )
+    with pytest.raises(ValueError, match="at least 4 photometric bands"):
+        fit_two_component_blackbody(two_band)
+
+    # Invalid temperature bounds raise ValueError
+    with pytest.raises(ValueError, match="Invalid teff_bounds"):
+        fit_single_blackbody(two_band, teff_bounds=(5000.0, 2000.0))
+
+
+def test_sed_reads_2mass_xsc_aperture_columns() -> None:
+    row = {
+        "designation": "2MASX_TEST",
+        "j_m_k20fe": 11.5,
+        "j_msig_k20fe": 0.03,
+        "h_m_k20fe": 10.8,
+        "h_msig_k20fe": 0.03,
+        "k_m_k20fe": 10.5,
+        "k_msig_k20fe": 0.03,
+        "w1mpro": 10.4,
+        "w1sigmpro": 0.03,
+    }
+    sed = Sed.from_mapping(row)
+    assert sed.source_id == "2MASX_TEST"
+    assert sed.band_names == ("J", "H", "Ks", "W1")
+

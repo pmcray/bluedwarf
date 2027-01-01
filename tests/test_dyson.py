@@ -191,3 +191,28 @@ def test_dyson_sfr_and_galactic_plane_vetting() -> None:
     res = select_dyson_swarm_candidates(pl.DataFrame([taurus_yso]), fit_sed=True)
     assert res["sfr_association"][0] == "taurus_auriga"
     assert "in_star_forming_region:taurus_auriga" in res["contaminant_flags"][0]
+
+
+def test_dyson_galactic_plane_crowding_and_empty_inputs() -> None:
+    # Galactic center sightline (RA=266.4, Dec=-29.0 -> b ~ 0 deg)
+    gp_star = _make_dyson_row(
+        source_id=600,
+        star_teff_k=5500.0,
+        star_radius_rsun=1.0,
+        distance_pc=50.0,
+        ir_teff_k=300.0,
+        gamma=0.10,
+    )
+    gp_star["ra"] = 266.4
+    gp_star["dec"] = -29.0
+    gp_star["ipd_frac_multi_peak"] = 8
+
+    res = select_dyson_swarm_candidates(pl.DataFrame([gp_star]), fit_sed=True)
+    assert "low_galactic_latitude_crowding" in res["contaminant_flags"][0]
+    assert "ipd_multi_peak_blend" in res["contaminant_flags"][0]
+
+    empty_df = pl.DataFrame([gp_star]).clear()
+    res_empty = select_dyson_swarm_candidates(empty_df, fit_sed=True)
+    assert res_empty.is_empty()
+    assert "dyson_score" in res_empty.columns
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -255,3 +256,129 @@ def test_bp_rp_excess_and_ipd_multi_peak_flags() -> None:
     res = select_blue_dwarf_candidates(pl.DataFrame([bd_noisy]), fit_sed=True)
     assert "bp_rp_excess_blend_or_noise" in res["contaminant_flags"][0]
     assert "ipd_multi_peak_blend" in res["contaminant_flags"][0]
+
+
+def test_empty_inputs_across_dwarf_pipelines() -> None:
+    sample = pl.DataFrame(
+        [_make_star_row(source_id=1, teff_k=5772.0, radius_rsun=1.0, distance_pc=10.0)]
+    ).clear()
+    assert compute_hr_features(sample).is_empty()
+    assert select_blue_dwarf_candidates(sample, fit_sed=True).is_empty()
+    assert select_black_dwarf_candidates(sample, fit_sed=True).is_empty()
+
+    cw_empty = pl.DataFrame(
+        schema={
+            "source_name": pl.Utf8,
+            "ra": pl.Float64,
+            "dec": pl.Float64,
+            "w2mpro": pl.Float64,
+            "w2snr": pl.Float64,
+            "pmra": pl.Float64,
+            "pmdec": pl.Float64,
+        }
+    )
+    res_cw = select_catwise_black_dwarf_candidates(cw_empty)
+    assert res_cw.is_empty()
+    assert "black_dwarf_ir_score" in res_cw.columns
+
+
+def test_run_blue_and_black_dwarf_census_end_to_end_mocked(tmp_path: Path) -> None:
+    from astropy.table import Table
+
+    from bluedwarf.catalogs import GaiaCatalog, TapClient
+    from bluedwarf.pipelines import run_black_dwarf_census, run_blue_dwarf_census
+
+    bd_row = _make_star_row(source_id=701, teff_k=5600.0, radius_rsun=0.14, distance_pc=25.0)
+    bk_row = _make_star_row(
+        source_id=702, teff_k=2100.0, radius_rsun=0.011, distance_pc=5.0, pmra=1000.0, pmdec=-800.0
+    )
+
+    class _MockSvc:
+        def __init__(self, tables: list[Table]) -> None:
+            self._tables = list(tables)
+
+        def _pop(self) -> object:
+            tbl = self._tables.pop(0)
+
+            class _R:
+                def to_table(self) -> Table:
+                    return tbl
+
+            return _R()
+
+        def run_sync(self, *_a: object, **_kw: object) -> object:
+            return self._pop()
+
+        def run_async(self, *_a: object, **_kw: object) -> object:
+            return self._pop()
+
+    gaia_cols = [
+        "source_id",
+        "ra",
+        "dec",
+        "parallax",
+        "parallax_error",
+        "parallax_over_error",
+        "pmra",
+        "pmdec",
+        "ruwe",
+        "phot_g_mean_mag",
+        "phot_bp_mean_mag",
+        "phot_rp_mean_mag",
+        "bp_rp",
+    ]
+    bd_gaia_tbl = Table({k: [bd_row[k]] for k in gaia_cols})
+    bd_aw_tbl = Table(
+        {
+            "source_id": [701],
+            "w1mpro": [bd_row["w1mpro"]],
+            "w1mpro_error": [0.02],
+            "w2mpro": [bd_row["w2mpro"]],
+            "w2mpro_error": [0.02],
+            "w3mpro": [bd_row["w3mpro"]],
+            "w3mpro_error": [0.04],
+        }
+    )
+    bd_tm_tbl = Table({"source_id": [701], "j_m": [bd_row["phot_rp_mean_mag"] - 0.5]})
+    bd_ap_tbl = Table({"source_id": [701], "classprob_dsc_combmod_whitedwarf": [0.01]})
+
+    gaia_bd = GaiaCatalog(
+        client=TapClient(
+            "gaia",
+            cache_dir=tmp_path / "bd",
+            service=_MockSvc([bd_gaia_tbl, bd_aw_tbl, bd_tm_tbl, bd_ap_tbl]),
+        )
+    )
+    bd_res = run_blue_dwarf_census(
+        gaia_bd, parallax_shells_mas=((10.0, None),), include_2mass=True, fetch_gaia_ap=True
+    )
+    assert bd_res.raw_count == 1
+    assert bd_res.clean_count == 1
+    assert bd_res.candidates["source_id"][0] == 701
+
+    bk_gaia_tbl = Table({k: [bk_row[k]] for k in gaia_cols})
+    bk_aw_tbl = Table(
+        {
+            "source_id": [702],
+            "w1mpro": [bk_row["w1mpro"]],
+            "w1mpro_error": [0.02],
+            "w2mpro": [bk_row["w2mpro"]],
+            "w2mpro_error": [0.02],
+        }
+    )
+    bk_tm_tbl = Table({"source_id": [702], "j_m": [bk_row["phot_rp_mean_mag"] - 1.0]})
+    gaia_bk = GaiaCatalog(
+        client=TapClient(
+            "gaia",
+            cache_dir=tmp_path / "bk",
+            service=_MockSvc([bk_gaia_tbl, bk_aw_tbl, bk_tm_tbl]),
+        )
+    )
+    bk_res = run_black_dwarf_census(
+        gaia_bk, parallax_shells_mas=((20.0, None),), include_ir=True
+    )
+    assert bk_res.raw_count == 1
+    assert bk_res.clean_count == 1
+    assert bk_res.candidates["source_id"][0] == 702
+
+
