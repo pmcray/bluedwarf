@@ -9,9 +9,11 @@ from bluedwarf.catalogs.gaia import (
     SUPPORTED_GAIA_RELEASES,
     GaiaCatalog,
     build_gaia_allwise_adql,
+    build_gaia_allwise_by_ids_adql,
     build_gaia_astrophysical_params_adql,
     build_gaia_cone_adql,
     build_gaia_tmass_allwise_adql,
+    build_gaia_tmass_by_ids_adql,
 )
 from bluedwarf.catalogs.simbad import (
     SimbadCatalog,
@@ -75,9 +77,11 @@ __all__ = [
     "build_allwise_cone_adql",
     "build_catwise_cone_adql",
     "build_gaia_allwise_adql",
+    "build_gaia_allwise_by_ids_adql",
     "build_gaia_astrophysical_params_adql",
     "build_gaia_cone_adql",
     "build_gaia_tmass_allwise_adql",
+    "build_gaia_tmass_by_ids_adql",
     "build_simbad_cone_adql",
     "build_simbad_gaia_ids_adql",
     "build_tmass_psc_cone_adql",

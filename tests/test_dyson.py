@@ -10,6 +10,7 @@ import pytest
 from bluedwarf.pipelines import (
     build_gaia_dyson_adql,
     compute_wise_colors,
+    match_star_forming_region,
     select_dyson_swarm_candidates,
 )
 from bluedwarf.sed import BANDS, blackbody_flux_jy, flux_jy_to_mag
@@ -50,8 +51,8 @@ def _make_dyson_row(
     plx = 1000.0 / distance_pc
     return {
         "source_id": source_id,
-        "ra": 120.0 + source_id * 0.01,
-        "dec": -15.0,
+        "ra": 192.0 + source_id * 0.01,
+        "dec": 27.0,
         "parallax": plx,
         "parallax_error": plx / 50.0,
         "parallax_over_error": 50.0,
@@ -80,13 +81,17 @@ def _make_dyson_row(
 def test_build_gaia_dyson_adql_and_validation() -> None:
     sql = build_gaia_dyson_adql(
         release="gaiadr3",
+        include_2mass=True,
         limit=250,
         min_parallax_mas=5.0,
+        max_parallax_mas=10.0,
         min_w1_minus_w3=0.7,
         require_w4=True,
     )
     assert "SELECT TOP 250" in sql
     assert "INNER JOIN gaiadr3.allwise_best_neighbour" in sql
+    assert "LEFT OUTER JOIN gaiadr3.tmass_psc_xsc_best_neighbour" in sql
+    assert "g.parallax < 10.0" in sql
     assert "(w.w1mpro - w.w3mpro) >= 0.7" in sql
     assert "w.w4mpro IS NOT NULL" in sql
     assert "w.cc_flags = '0000'" in sql
@@ -165,3 +170,24 @@ def test_select_dyson_swarm_candidates_ranks_clean_swarm_above_contaminants() ->
         assert "above_ms_possible_yso_or_pms_disk" in by_id[400]["contaminant_flags"]
         assert "high_wise_variability" in by_id[400]["contaminant_flags"]
         assert by_id[400]["dyson_score"] < top["dyson_score"]
+
+
+def test_dyson_sfr_and_galactic_plane_vetting() -> None:
+    assert match_star_forming_region(68.5, 24.5, 140.0) == "taurus_auriga"
+    assert match_star_forming_region(68.5, 24.5, 40.0) is None
+    assert match_star_forming_region(192.8, 27.1, 140.0) is None
+
+    taurus_yso = _make_dyson_row(
+        source_id=500,
+        star_teff_k=4200.0,
+        star_radius_rsun=0.7,
+        distance_pc=140.0,
+        ir_teff_k=300.0,
+        gamma=0.10,
+    )
+    taurus_yso["ra"] = 68.2
+    taurus_yso["dec"] = 24.1
+
+    res = select_dyson_swarm_candidates(pl.DataFrame([taurus_yso]), fit_sed=True)
+    assert res["sfr_association"][0] == "taurus_auriga"
+    assert "in_star_forming_region:taurus_auriga" in res["contaminant_flags"][0]

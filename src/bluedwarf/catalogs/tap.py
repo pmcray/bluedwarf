@@ -15,7 +15,7 @@ import polars as pl
 import pyvo
 import requests
 from astropy.table import Table
-from pyvo.dal.exceptions import DALServiceError
+from pyvo.dal.exceptions import DALFormatError, DALServiceError
 
 DEFAULT_CACHE_DIR = Path("data/cache/tap")
 TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
@@ -118,11 +118,24 @@ def is_transient_tap_error(exc: Exception) -> bool:
         return True
     if isinstance(exc, TimeoutError):
         return True
+    if isinstance(exc, DALFormatError):
+        msg = str(exc)
+        if any(
+            tok in msg
+            for tok in ("ConnectionError", "RemoteDisconnected", "Connection aborted", "Timeout")
+        ):
+            return True
     if isinstance(exc, DALServiceError):
         code = getattr(exc, "code", None)
         if code in TRANSIENT_HTTP_CODES:
             return True
-        if _HTTP_CODE_RE.search(str(exc)):
+        msg = str(exc)
+        if _HTTP_CODE_RE.search(msg):
+            return True
+        if any(
+            tok in msg
+            for tok in ("ConnectionError", "RemoteDisconnected", "Connection aborted", "Timeout")
+        ):
             return True
     return False
 

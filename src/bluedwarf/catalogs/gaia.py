@@ -355,6 +355,81 @@ def build_gaia_astrophysical_params_adql(
     )
 
 
+def _format_source_id_list(source_ids: Sequence[int | str]) -> str:
+    cleaned: list[str] = []
+    for sid in source_ids:
+        s = str(sid).strip()
+        if not s.isdigit():
+            raise ValueError(f"Expected numeric Gaia source_id, got {sid!r}")
+        cleaned.append(s)
+    if not cleaned:
+        raise ValueError("source_ids must not be empty")
+    return ", ".join(cleaned)
+
+
+def build_gaia_allwise_by_ids_adql(
+    source_ids: Sequence[int | str],
+    *,
+    release: str = "gaiadr3",
+) -> str:
+    """Build a primary-key indexed AllWISE lookup ADQL query for known Gaia source_ids."""
+    _validate_release(release, allowed=ALLWISE_XMATCH_RELEASES)
+    in_list = _format_source_id_list(source_ids)
+    return (
+        "SELECT\n"
+        "    xm.source_id,\n"
+        "    xm.angular_distance AS allwise_ang_dist_arcsec,\n"
+        "    xm.number_of_neighbours AS allwise_n_neighbours,\n"
+        "    xm.number_of_mates AS allwise_n_mates,\n"
+        "    w.designation AS wise_designation,\n"
+        "    w.ra AS wise_ra,\n"
+        "    w.dec AS wise_dec,\n"
+        "    w.w1mpro,\n"
+        "    w.w1mpro_error,\n"
+        "    w.w2mpro,\n"
+        "    w.w2mpro_error,\n"
+        "    w.w3mpro,\n"
+        "    w.w3mpro_error,\n"
+        "    w.w4mpro,\n"
+        "    w.w4mpro_error,\n"
+        "    w.ph_qual,\n"
+        "    w.cc_flags,\n"
+        "    w.ext_flag,\n"
+        "    w.var_flag\n"
+        f"FROM {release}.allwise_best_neighbour AS xm\n"
+        "INNER JOIN gaiadr1.allwise_original_valid AS w\n"
+        "    ON xm.allwise_oid = w.allwise_oid\n"
+        f"WHERE xm.source_id IN ({in_list})"
+    )
+
+
+def build_gaia_tmass_by_ids_adql(
+    source_ids: Sequence[int | str],
+    *,
+    release: str = "gaiadr3",
+) -> str:
+    """Build a primary-key indexed 2MASS lookup ADQL query for known Gaia source_ids."""
+    _validate_release(release, allowed=("gaiadr3",))
+    in_list = _format_source_id_list(source_ids)
+    return (
+        "SELECT\n"
+        "    txm.source_id,\n"
+        "    txm.angular_distance AS tmass_ang_dist_arcsec,\n"
+        "    t.designation AS tmass_designation,\n"
+        "    t.j_m,\n"
+        "    t.j_msigcom,\n"
+        "    t.h_m,\n"
+        "    t.h_msigcom,\n"
+        "    t.ks_m,\n"
+        "    t.ks_msigcom,\n"
+        "    t.ph_qual AS tmass_ph_qual\n"
+        f"FROM {release}.tmass_psc_xsc_best_neighbour AS txm\n"
+        "INNER JOIN gaiadr1.tmass_original_valid AS t\n"
+        "    ON txm.original_ext_source_id = t.designation\n"
+        f"WHERE txm.source_id IN ({in_list})"
+    )
+
+
 class GaiaCatalog:
     """High-level adapter for querying Gaia DR3/DR4 and pre-matched AllWISE via TAP."""
 
@@ -551,6 +626,60 @@ class GaiaCatalog:
         for start in range(0, len(unique_ids), batch_size):
             chunk = unique_ids[start : start + batch_size]
             adql = build_gaia_astrophysical_params_adql(chunk, release=release)
+            ckey = f"{cache_key_prefix}_{start}" if cache_key_prefix is not None else None
+            df = self.query_adql(adql, mode="sync", cache=cache, cache_key=ckey)
+            if not df.is_empty():
+                frames.append(df)
+
+        if not frames:
+            return pl.DataFrame(schema={"source_id": pl.Int64})
+        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+
+    def fetch_allwise_for_sources(
+        self,
+        source_ids: Sequence[int | str],
+        *,
+        release: str = "gaiadr3",
+        batch_size: int = 200,
+        cache: bool = True,
+        cache_key_prefix: str | None = None,
+    ) -> pl.DataFrame:
+        """Fetch AllWISE best-neighbour photometry for known Gaia source_ids (indexed lookup)."""
+        if not source_ids:
+            return pl.DataFrame(schema={"source_id": pl.Int64})
+
+        unique_ids = list(dict.fromkeys(int(s) for s in source_ids))
+        frames: list[pl.DataFrame] = []
+        for start in range(0, len(unique_ids), batch_size):
+            chunk = unique_ids[start : start + batch_size]
+            adql = build_gaia_allwise_by_ids_adql(chunk, release=release)
+            ckey = f"{cache_key_prefix}_{start}" if cache_key_prefix is not None else None
+            df = self.query_adql(adql, mode="sync", cache=cache, cache_key=ckey)
+            if not df.is_empty():
+                frames.append(df)
+
+        if not frames:
+            return pl.DataFrame(schema={"source_id": pl.Int64})
+        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+
+    def fetch_tmass_for_sources(
+        self,
+        source_ids: Sequence[int | str],
+        *,
+        release: str = "gaiadr3",
+        batch_size: int = 200,
+        cache: bool = True,
+        cache_key_prefix: str | None = None,
+    ) -> pl.DataFrame:
+        """Fetch 2MASS best-neighbour photometry for known Gaia source_ids (indexed lookup)."""
+        if not source_ids:
+            return pl.DataFrame(schema={"source_id": pl.Int64})
+
+        unique_ids = list(dict.fromkeys(int(s) for s in source_ids))
+        frames: list[pl.DataFrame] = []
+        for start in range(0, len(unique_ids), batch_size):
+            chunk = unique_ids[start : start + batch_size]
+            adql = build_gaia_tmass_by_ids_adql(chunk, release=release)
             ckey = f"{cache_key_prefix}_{start}" if cache_key_prefix is not None else None
             df = self.query_adql(adql, mode="sync", cache=cache, cache_key=ckey)
             if not df.is_empty():

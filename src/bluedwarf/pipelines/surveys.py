@@ -75,10 +75,11 @@ def run_blue_dwarf_census(
         d_max = round(1000.0 / plx_min)
         d_min = 0 if plx_max is None else round(1000.0 / plx_max)
         label = f"{d_min}_{d_max}pc"
+        # Stage 1: fast Gaia-only HR-gap selection (avoids multi-table TAP timeouts)
         adql = build_gaia_blue_dwarf_adql(
             release="gaiadr3",
-            include_allwise=True,
-            include_2mass=include_2mass,
+            include_allwise=False,
+            include_2mass=False,
             limit=limit_per_shell,
             min_parallax_mas=plx_min,
             max_parallax_mas=plx_max,
@@ -86,7 +87,7 @@ def run_blue_dwarf_census(
         df_shell = gaia.query_adql(
             adql,
             mode="async",
-            cache_key=f"{cache_prefix}_{label}",
+            cache_key=f"{cache_prefix}_gaia_{label}",
         )
         shell_counts[label] = df_shell.height
         if not df_shell.is_empty():
@@ -96,6 +97,16 @@ def run_blue_dwarf_census(
     if raw_df.is_empty():
         cands = pl.DataFrame()
     else:
+        # Stage 2: fast primary-key indexed enrichment with AllWISE + 2MASS for 10-band SEDs
+        src_ids = raw_df["source_id"].to_list()
+        aw_df = gaia.fetch_allwise_for_sources(src_ids, cache_key_prefix=f"{cache_prefix}_aw")
+        if not aw_df.is_empty():
+            raw_df = raw_df.join(aw_df, on="source_id", how="left")
+        if include_2mass:
+            tm_df = gaia.fetch_tmass_for_sources(src_ids, cache_key_prefix=f"{cache_prefix}_tm")
+            if not tm_df.is_empty():
+                raw_df = raw_df.join(tm_df, on="source_id", how="left")
+
         cands = select_blue_dwarf_candidates(raw_df, config=config, fit_sed=True)
 
         if fetch_gaia_ap and not cands.is_empty():
@@ -164,11 +175,11 @@ def run_black_dwarf_census(
         d_max = round(1000.0 / plx_min)
         d_min = 0 if plx_max is None else round(1000.0 / plx_max)
         label = f"{d_min}_{d_max}pc"
+        # Stage 1: fast Gaia-only faint degenerate selection
         adql = build_gaia_black_dwarf_adql(
             release="gaiadr3",
-            include_allwise=include_ir,
-            include_2mass=include_ir,
-            left_join_ir=True,
+            include_allwise=False,
+            include_2mass=False,
             limit=limit_per_shell,
             min_parallax_mas=plx_min,
             max_parallax_mas=plx_max,
@@ -177,13 +188,21 @@ def run_black_dwarf_census(
         df_shell = gaia.query_adql(
             adql,
             mode="async",
-            cache_key=f"{cache_prefix}_{label}",
+            cache_key=f"{cache_prefix}_gaia_{label}",
         )
         shell_counts[label] = df_shell.height
         if not df_shell.is_empty():
             frames.append(df_shell)
 
     raw_df = _concat_dedup(frames)
+    if not raw_df.is_empty() and include_ir:
+        src_ids = raw_df["source_id"].to_list()
+        aw_df = gaia.fetch_allwise_for_sources(src_ids, cache_key_prefix=f"{cache_prefix}_aw")
+        if not aw_df.is_empty():
+            raw_df = raw_df.join(aw_df, on="source_id", how="left")
+        tm_df = gaia.fetch_tmass_for_sources(src_ids, cache_key_prefix=f"{cache_prefix}_tm")
+        if not tm_df.is_empty():
+            raw_df = raw_df.join(tm_df, on="source_id", how="left")
     cands = (
         select_black_dwarf_candidates(raw_df, config=config, fit_sed=True)
         if not raw_df.is_empty()
