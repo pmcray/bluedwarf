@@ -52,6 +52,26 @@ TAP_ENDPOINTS: dict[str, TapEndpoint] = {
         url="https://tapvizier.cds.unistra.fr/TAPVizieR/tap",
         description="CDS VizieR TAP service",
     ),
+    "simbad": TapEndpoint(
+        name="simbad",
+        url="https://simbad.cds.unistra.fr/simbad/sim-tap",
+        description="CDS SIMBAD astronomical object identification TAP service",
+    ),
+    "simbad-cfa": TapEndpoint(
+        name="simbad-cfa",
+        url="https://simbad.cfa.harvard.edu/simbad/sim-tap",
+        description="CfA Harvard SIMBAD TAP mirror",
+    ),
+    "ned": TapEndpoint(
+        name="ned",
+        url="https://ned.ipac.caltech.edu/tap",
+        description="NASA/IPAC Extragalactic Database (NED) TAP service",
+    ),
+    "datalab": TapEndpoint(
+        name="datalab",
+        url="https://datalab.noirlab.edu/tap",
+        description="NOIRLab Astro Data Lab TAP (Legacy Surveys, unWISE, DESI, AllWISE)",
+    ),
 }
 
 

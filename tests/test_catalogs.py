@@ -14,14 +14,24 @@ from pyvo.dal.exceptions import DALServiceError
 from bluedwarf.catalogs import (
     TAP_ENDPOINTS,
     GaiaCatalog,
+    SimbadCatalog,
     TapClient,
+    TmassCatalog,
     WiseCatalog,
+    annotate_with_simbad,
     astropy_table_to_polars,
     build_allwise_cone_adql,
     build_catwise_cone_adql,
     build_gaia_allwise_adql,
+    build_gaia_astrophysical_params_adql,
     build_gaia_cone_adql,
+    build_gaia_tmass_allwise_adql,
+    build_simbad_cone_adql,
+    build_simbad_gaia_ids_adql,
+    build_tmass_psc_cone_adql,
+    build_tmass_xsc_cone_adql,
     cache_path_for_query,
+    classify_simbad_otype,
     crossmatch_sky,
     resolve_endpoint,
 )
@@ -282,3 +292,111 @@ def test_crossmatch_sky_matches_within_radius_and_prefixes_collisions() -> None:
     assert empty_matched.is_empty()
     assert "match_sep_arcsec" in empty_matched.columns
     assert "wise_ra" in empty_matched.columns
+
+
+def test_gaia_10band_tmass_allwise_and_astrophysical_params_builders() -> None:
+    sql_left = build_gaia_tmass_allwise_adql(
+        min_parallax_mas=5.0,
+        max_parallax_mas=10.0,
+        require_2mass=False,
+        clean_cc_flags=True,
+        limit=100,
+    )
+    assert "LEFT OUTER JOIN gaiadr3.tmass_psc_xsc_best_neighbour" in sql_left
+    assert "g.phot_bp_rp_excess_factor" in sql_left
+    assert "g.parallax >= 5.0" in sql_left
+    assert "g.parallax < 10.0" in sql_left
+
+    sql_inner = build_gaia_tmass_allwise_adql(require_2mass=True)
+    assert "INNER JOIN gaiadr3.tmass_psc_xsc_best_neighbour" in sql_inner
+
+    ap_sql = build_gaia_astrophysical_params_adql([111, 222])
+    assert "gaiadr3.astrophysical_parameters AS ap" in ap_sql
+    assert "g.source_id IN (111, 222)" in ap_sql
+
+    with pytest.raises(ValueError, match="numeric Gaia source_id"):
+        build_gaia_astrophysical_params_adql(["not-an-id"])
+
+
+def test_tmass_psc_and_xsc_builders_and_wrapper(tmp_path: Path) -> None:
+    psc_sql = build_tmass_psc_cone_adql(
+        180.0, 10.0, 0.5, limit=50, max_k_mag=14.0, ph_qual_like="AAA", clean_cc_flg=True
+    )
+    assert "FROM fp_psc" in psc_sql
+    assert "k_m <= 14.0" in psc_sql
+    assert "ph_qual LIKE 'AAA'" in psc_sql
+    assert "cc_flg = '000'" in psc_sql
+
+    xsc_sql = build_tmass_xsc_cone_adql(
+        187.7, 12.39, 2.0, limit=100, max_k_ext_mag=13.5, min_r_k20fe_arcsec=10.0
+    )
+    assert "FROM fp_xsc" in xsc_sql
+    assert "k_m_ext <= 13.5" in xsc_sql
+    assert "r_k20fe >= 10.0" in xsc_sql
+
+    fake = _FakeTapService([Table({"designation": ["2MASX_J1230"], "ra": [187.7], "dec": [12.39]})])
+    tmass = TmassCatalog(client=TapClient("irsa", cache_dir=tmp_path, service=fake))
+    df = tmass.xsc_cone_search(187.7, 12.39, 1.0, limit=5)
+    assert df["designation"].to_list() == ["2MASX_J1230"]
+
+
+def test_simbad_classification_mirror_fallback_and_offline_vetting(tmp_path: Path) -> None:
+    assert classify_simbad_otype("WD*") == "white_dwarf"
+    assert classify_simbad_otype("CV*") == "binary_or_cv"
+    assert classify_simbad_otype("Y*O") == "yso_or_pms"
+    assert classify_simbad_otype("BD*") == "brown_dwarf"
+    assert classify_simbad_otype("Sy1") == "galaxy_or_agn"
+    assert classify_simbad_otype(None) == "unmatched"
+
+    id_sql = build_simbad_gaia_ids_adql([101, 202])
+    assert "'Gaia DR3 101', 'Gaia DR3 202'" in id_sql
+    cone_sql = build_simbad_cone_adql(10.0, 20.0, 0.1, limit=25)
+    assert "SELECT TOP 25" in cone_sql
+
+    # Primary mirror fails with 404, secondary mirror succeeds
+    failing_client = TapClient(
+        "simbad",
+        cache_dir=tmp_path,
+        max_retries=1,
+        service=_FakeTapService([DALServiceError("404 Not Found")]),
+    )
+    ok_table = Table(
+        {
+            "oid": [1],
+            "main_id": ["WD 1234+567"],
+            "ra": [10.0],
+            "dec": [20.0],
+            "otype": ["WD*"],
+            "sp_type": ["DA"],
+            "rvz_redshift": [0.0],
+            "matched_id": ["Gaia DR3 101"],
+        }
+    )
+    ok_client = TapClient(
+        "simbad-cfa",
+        cache_dir=tmp_path,
+        max_retries=1,
+        service=_FakeTapService([ok_table]),
+    )
+    simbad = SimbadCatalog(clients=[failing_client, ok_client])
+
+    cand_df = pl.DataFrame({"source_id": [101, 202], "ra": [10.0, 11.0], "dec": [20.0, 21.0]})
+    annotated = annotate_with_simbad(cand_df, simbad=simbad)
+    by_id = {r["source_id"]: r for r in annotated.iter_rows(named=True)}
+    assert by_id[101]["simbad_category"] == "white_dwarf"
+    assert by_id[101]["simbad_main_id"] == "WD 1234+567"
+    assert by_id[202]["simbad_category"] == "unmatched"
+
+    # Graceful offline fallback if all SIMBAD mirrors fail
+    dead = SimbadCatalog(
+        clients=[
+            TapClient(
+                "simbad",
+                cache_dir=tmp_path,
+                max_retries=1,
+                service=_FakeTapService([DALServiceError("503 Service Unavailable")]),
+            )
+        ]
+    )
+    offline_df = annotate_with_simbad(cand_df, simbad=dead, allow_offline_fallback=True)
+    assert offline_df["simbad_category"].to_list() == ["simbad_unavailable", "simbad_unavailable"]
