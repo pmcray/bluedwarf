@@ -279,6 +279,7 @@ def run_catwise_dropout_survey(
             min_w1_minus_w2=cfg.min_w1_minus_w2,
             min_total_pm_arcsec_yr=cfg.min_total_pm_arcsec_yr,
             clean_cc_flags=cfg.require_clean_cc_flags,
+            mode="async",
             cache_key=f"{cache_prefix}_cw_{field_name}",
         )
         if cw_df.is_empty():

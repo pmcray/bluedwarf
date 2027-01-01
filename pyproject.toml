@@ -21,6 +21,9 @@ ml = [
     "scikit-learn>=1.5",
 ]
 
+[project.scripts]
+bluedwarf = "bluedwarf.cli:main"
+
 [dependency-groups]
 dev = [
     "ipykernel>=6.29",
@@ -38,7 +41,10 @@ packages = ["src/bluedwarf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not live'"
+markers = [
+    "live: live network TAP integration tests (run with `pytest -m live`)",
+]
 
 [tool.ruff]
 line-length = 100

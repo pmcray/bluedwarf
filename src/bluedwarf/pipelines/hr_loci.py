@@ -63,18 +63,18 @@ def compute_hr_features(df: pl.DataFrame) -> pl.DataFrame:
         raise ValueError(f"Missing required Gaia columns: {sorted(missing)}")
 
     if df.is_empty():
-        extra_cols = {
-            "distance_pc": pl.Series([], dtype=pl.Float64),
-            "abs_g_mag": pl.Series([], dtype=pl.Float64),
-            "pm_total_mas_yr": pl.Series([], dtype=pl.Float64),
-            "v_tan_km_s": pl.Series([], dtype=pl.Float64),
-            "reduced_pm_g": pl.Series([], dtype=pl.Float64),
-            "ms_expected_mg": pl.Series([], dtype=pl.Float64),
-            "wd_expected_mg": pl.Series([], dtype=pl.Float64),
-            "delta_mg_below_ms": pl.Series([], dtype=pl.Float64),
-            "delta_mg_above_wd": pl.Series([], dtype=pl.Float64),
-        }
-        return df.with_columns(list(extra_cols.values()))
+        extra_names = (
+            "distance_pc",
+            "abs_g_mag",
+            "pm_total_mas_yr",
+            "v_tan_km_s",
+            "reduced_pm_g",
+            "ms_expected_mg",
+            "wd_expected_mg",
+            "delta_mg_below_ms",
+            "delta_mg_above_wd",
+        )
+        return df.with_columns([pl.Series(name, [], dtype=pl.Float64) for name in extra_names])
 
     has_pm = "pmra" in df.columns and "pmdec" in df.columns
 

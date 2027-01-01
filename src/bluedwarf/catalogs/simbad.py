@@ -282,7 +282,7 @@ class SimbadCatalog:
                 }
             )
 
-        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+        return pl.concat(frames, how="diagonal_relaxed").unique(subset=["source_id"], keep="first")
 
     def cone_search(
         self,

@@ -633,7 +633,7 @@ class GaiaCatalog:
 
         if not frames:
             return pl.DataFrame(schema={"source_id": pl.Int64})
-        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+        return pl.concat(frames, how="diagonal_relaxed").unique(subset=["source_id"], keep="first")
 
     def fetch_allwise_for_sources(
         self,
@@ -660,7 +660,7 @@ class GaiaCatalog:
 
         if not frames:
             return pl.DataFrame(schema={"source_id": pl.Int64})
-        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+        return pl.concat(frames, how="diagonal_relaxed").unique(subset=["source_id"], keep="first")
 
     def fetch_tmass_for_sources(
         self,
@@ -687,4 +687,4 @@ class GaiaCatalog:
 
         if not frames:
             return pl.DataFrame(schema={"source_id": pl.Int64})
-        return pl.concat(frames, how="vertical").unique(subset=["source_id"], keep="first")
+        return pl.concat(frames, how="diagonal_relaxed").unique(subset=["source_id"], keep="first")
