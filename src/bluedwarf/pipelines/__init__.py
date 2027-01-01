@@ -25,8 +25,16 @@ from bluedwarf.pipelines.hr_loci import (
     main_sequence_mg,
     white_dwarf_mg,
 )
+from bluedwarf.pipelines.surveys import (
+    DEFAULT_CATWISE_HIGH_LAT_FIELDS,
+    DwarfCensusResult,
+    run_black_dwarf_census,
+    run_blue_dwarf_census,
+    run_catwise_dropout_survey,
+)
 
 __all__ = [
+    "DEFAULT_CATWISE_HIGH_LAT_FIELDS",
     "MS_BP_RP_GRID",
     "MS_MG_GRID",
     "WD_BP_RP_GRID",
@@ -34,6 +42,7 @@ __all__ = [
     "BlackDwarfConfig",
     "BlueDwarfConfig",
     "CatwiseBlackDwarfConfig",
+    "DwarfCensusResult",
     "DysonSwarmConfig",
     "build_gaia_black_dwarf_adql",
     "build_gaia_blue_dwarf_adql",
@@ -41,6 +50,9 @@ __all__ = [
     "compute_hr_features",
     "compute_wise_colors",
     "main_sequence_mg",
+    "run_black_dwarf_census",
+    "run_blue_dwarf_census",
+    "run_catwise_dropout_survey",
     "select_black_dwarf_candidates",
     "select_blue_dwarf_candidates",
     "select_catwise_black_dwarf_candidates",

@@ -14,6 +14,7 @@ from bluedwarf.catalogs.gaia import (
     ALLWISE_XMATCH_RELEASES,
     CORE_GAIA_COLUMNS,
     GAIA_ALLWISE_SELECT_EXPRESSIONS,
+    GAIA_TMASS_ALLWISE_SELECT_EXPRESSIONS,
     SUPPORTED_GAIA_RELEASES,
     validate_limit,
 )
@@ -81,12 +82,23 @@ class CatwiseBlackDwarfConfig:
     gaia_match_radius_arcsec: float = 5.0
 
 
+def _bp_rp_excess_is_anomalous(bp_rp: float | None, excess: float | None) -> bool:
+    """Return True if Gaia phot_bp_rp_excess_factor exceeds the Riello+2021 clean envelope."""
+    if excess is None or not math.isfinite(excess):
+        return False
+    color = 0.0 if (bp_rp is None or not math.isfinite(bp_rp)) else max(float(bp_rp), 0.0)
+    upper = 1.30 + 0.06 * (color**2)
+    return float(excess) > upper or float(excess) < 1.0
+
+
 def build_gaia_blue_dwarf_adql(
     *,
     release: str = "gaiadr3",
     include_allwise: bool = True,
+    include_2mass: bool = False,
     limit: int | None = 500,
     min_parallax_mas: float = 5.0,
+    max_parallax_mas: float | None = None,
     min_parallax_over_error: float = 10.0,
     max_ruwe: float = 1.4,
     min_bp_rp: float = 0.25,
@@ -98,12 +110,14 @@ def build_gaia_blue_dwarf_adql(
     """Build an archive-wide ADQL query targeting the Blue Dwarf HR-diagram gap.
 
     Queries stars with high-SNR parallaxes in the subluminous region between the
-    main sequence and white dwarf sequence, optionally pre-joined with AllWISE.
+    main sequence and white dwarf sequence, optionally pre-joined with AllWISE and 2MASS.
     """
     validate_limit(limit)
     allowed = ALLWISE_XMATCH_RELEASES if include_allwise else SUPPORTED_GAIA_RELEASES
     if release not in allowed:
         raise ValueError(f"Unsupported release {release!r} for include_allwise={include_allwise}")
+    if include_2mass and release != "gaiadr3":
+        raise ValueError("include_2mass is only supported for release='gaiadr3'")
 
     top_clause = f"TOP {limit} " if limit is not None else ""
     mg_expr = "(g.phot_g_mean_mag + 5.0 * LOG10(g.parallax) - 10.0)"
@@ -120,12 +134,27 @@ def build_gaia_blue_dwarf_adql(
         # Exclude the bulk white dwarf cooling track using an upper envelope
         f"{mg_expr} <= (2.9 * g.bp_rp + 10.8)",
     ]
+    if max_parallax_mas is not None:
+        where_clauses.append(f"g.parallax < {float(max_parallax_mas)}")
 
     if include_allwise:
-        select_cols = ",\n    ".join(GAIA_ALLWISE_SELECT_EXPRESSIONS)
+        select_exprs = (
+            GAIA_TMASS_ALLWISE_SELECT_EXPRESSIONS
+            if include_2mass
+            else GAIA_ALLWISE_SELECT_EXPRESSIONS
+        )
+        select_cols = ",\n    ".join(select_exprs)
         where_clauses.append("xm.angular_distance <= 2.0")
         where_clauses.extend(extra_where)
         where_sql = "\n    AND ".join(where_clauses)
+        tmass_join_sql = (
+            f"\nLEFT OUTER JOIN {release}.tmass_psc_xsc_best_neighbour AS txm"
+            "\n    ON g.source_id = txm.source_id"
+            "\nLEFT OUTER JOIN gaiadr1.tmass_original_valid AS t"
+            "\n    ON txm.original_ext_source_id = t.designation"
+            if include_2mass
+            else ""
+        )
         return (
             f"SELECT {top_clause}\n"
             f"    {select_cols}\n"
@@ -133,7 +162,8 @@ def build_gaia_blue_dwarf_adql(
             f"INNER JOIN {release}.allwise_best_neighbour AS xm\n"
             f"    ON g.source_id = xm.source_id\n"
             f"INNER JOIN gaiadr1.allwise_original_valid AS w\n"
-            f"    ON xm.allwise_oid = w.allwise_oid\n"
+            f"    ON xm.allwise_oid = w.allwise_oid"
+            f"{tmass_join_sql}\n"
             f"WHERE\n"
             f"    {where_sql}"
         )
@@ -154,8 +184,11 @@ def build_gaia_black_dwarf_adql(
     *,
     release: str = "gaiadr3",
     include_allwise: bool = False,
+    include_2mass: bool = False,
+    left_join_ir: bool = False,
     limit: int | None = 500,
     min_parallax_mas: float = 10.0,
+    max_parallax_mas: float | None = None,
     min_parallax_over_error: float = 5.0,
     max_ruwe: float = 2.0,
     min_abs_g_mag: float = 15.2,
@@ -167,6 +200,8 @@ def build_gaia_black_dwarf_adql(
     allowed = ALLWISE_XMATCH_RELEASES if include_allwise else SUPPORTED_GAIA_RELEASES
     if release not in allowed:
         raise ValueError(f"Unsupported release {release!r} for include_allwise={include_allwise}")
+    if include_2mass and release != "gaiadr3":
+        raise ValueError("include_2mass is only supported for release='gaiadr3'")
 
     top_clause = f"TOP {limit} " if limit is not None else ""
     mg_expr = "(g.phot_g_mean_mag + 5.0 * LOG10(g.parallax) - 10.0)"
@@ -182,20 +217,38 @@ def build_gaia_black_dwarf_adql(
         # Stay well below the ultra-cool M-dwarf main sequence
         f"{mg_expr} >= (3.1 * g.bp_rp + 7.5)",
     ]
+    if max_parallax_mas is not None:
+        where_clauses.append(f"g.parallax < {float(max_parallax_mas)}")
 
     if include_allwise:
-        select_cols = ",\n    ".join(GAIA_ALLWISE_SELECT_EXPRESSIONS)
-        where_clauses.append("xm.angular_distance <= 3.0")
+        select_exprs = (
+            GAIA_TMASS_ALLWISE_SELECT_EXPRESSIONS
+            if include_2mass
+            else GAIA_ALLWISE_SELECT_EXPRESSIONS
+        )
+        select_cols = ",\n    ".join(select_exprs)
+        join_kw = "LEFT OUTER JOIN" if left_join_ir else "INNER JOIN"
+        if not left_join_ir:
+            where_clauses.append("xm.angular_distance <= 3.0")
         where_clauses.extend(extra_where)
         where_sql = "\n    AND ".join(where_clauses)
+        tmass_join_sql = (
+            f"\nLEFT OUTER JOIN {release}.tmass_psc_xsc_best_neighbour AS txm"
+            "\n    ON g.source_id = txm.source_id"
+            "\nLEFT OUTER JOIN gaiadr1.tmass_original_valid AS t"
+            "\n    ON txm.original_ext_source_id = t.designation"
+            if include_2mass
+            else ""
+        )
         return (
             f"SELECT {top_clause}\n"
             f"    {select_cols}\n"
             f"FROM {release}.gaia_source AS g\n"
-            f"INNER JOIN {release}.allwise_best_neighbour AS xm\n"
+            f"{join_kw} {release}.allwise_best_neighbour AS xm\n"
             f"    ON g.source_id = xm.source_id\n"
-            f"INNER JOIN gaiadr1.allwise_original_valid AS w\n"
-            f"    ON xm.allwise_oid = w.allwise_oid\n"
+            f"{join_kw} gaiadr1.allwise_original_valid AS w\n"
+            f"    ON xm.allwise_oid = w.allwise_oid"
+            f"{tmass_join_sql}\n"
             f"WHERE\n"
             f"    {where_sql}"
         )
@@ -358,6 +411,15 @@ def select_blue_dwarf_candidates(
             flags.append("elevated_ruwe")
             score -= 0.05
 
+        # Flag photometric blend / noisy BP-RP or multi-peak IPD image
+        if _bp_rp_excess_is_anomalous(bp_rp, row.get("phot_bp_rp_excess_factor")):
+            flags.append("bp_rp_excess_blend_or_noise")
+            score -= 0.15
+        ipd_mp = row.get("ipd_frac_multi_peak")
+        if ipd_mp is not None and math.isfinite(ipd_mp) and ipd_mp > 2.0:
+            flags.append("ipd_multi_peak_blend")
+            score -= 0.15
+
         # 2. SED blackbody confirmation (single warm/hot compact photosphere)
         if fit_sed:
             teff = row.get("sed_teff_k")
@@ -467,6 +529,15 @@ def select_black_dwarf_candidates(
                 score += 0.10 * float(np.clip((rpm_g - cfg.min_reduced_pm_g) / 5.0, 0.2, 1.0))
             else:
                 flags.append("low_reduced_proper_motion")
+
+        # Flag faint BP/RP excess noise (catches ultra-faint L/T brown dwarfs with noisy BP)
+        if _bp_rp_excess_is_anomalous(row.get("bp_rp"), row.get("phot_bp_rp_excess_factor")):
+            flags.append("bp_rp_excess_faint_noise_or_blend")
+            score -= 0.20
+        ipd_mp = row.get("ipd_frac_multi_peak")
+        if ipd_mp is not None and math.isfinite(ipd_mp) and ipd_mp > 2.0:
+            flags.append("ipd_multi_peak_blend")
+            score -= 0.15
 
         if fit_sed:
             teff = row.get("sed_teff_k")

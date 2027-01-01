@@ -221,13 +221,37 @@ def test_select_catwise_black_dwarf_candidates_flags_optical_dropouts() -> None:
 
 
 def test_archive_adql_builders() -> None:
-    blue_sql = build_gaia_blue_dwarf_adql(release="gaiadr3", include_allwise=True, limit=100)
+    blue_sql = build_gaia_blue_dwarf_adql(
+        release="gaiadr3",
+        include_allwise=True,
+        include_2mass=True,
+        min_parallax_mas=5.0,
+        max_parallax_mas=10.0,
+        limit=100,
+    )
     assert "SELECT TOP 100" in blue_sql
     assert "INNER JOIN gaiadr3.allwise_best_neighbour" in blue_sql
+    assert "LEFT OUTER JOIN gaiadr3.tmass_psc_xsc_best_neighbour" in blue_sql
+    assert "g.parallax < 10.0" in blue_sql
     assert "LOG10(g.parallax)" in blue_sql
 
     black_sql = build_gaia_black_dwarf_adql(release="gaiadr4", include_allwise=False, limit=50)
     assert "FROM gaiadr4.gaia_source AS g" in black_sql
 
+    black_ir_sql = build_gaia_black_dwarf_adql(
+        release="gaiadr3", include_allwise=True, include_2mass=True, left_join_ir=True
+    )
+    assert "LEFT OUTER JOIN gaiadr3.allwise_best_neighbour" in black_ir_sql
+    assert "LEFT OUTER JOIN gaiadr3.tmass_psc_xsc_best_neighbour" in black_ir_sql
+
     with pytest.raises(ValueError, match="Unsupported release"):
         build_gaia_blue_dwarf_adql(release="gaiadr4", include_allwise=True)
+
+
+def test_bp_rp_excess_and_ipd_multi_peak_flags() -> None:
+    bd_noisy = _make_star_row(source_id=501, teff_k=5600.0, radius_rsun=0.14, distance_pc=25.0)
+    bd_noisy["phot_bp_rp_excess_factor"] = 2.4
+    bd_noisy["ipd_frac_multi_peak"] = 12
+    res = select_blue_dwarf_candidates(pl.DataFrame([bd_noisy]), fit_sed=True)
+    assert "bp_rp_excess_blend_or_noise" in res["contaminant_flags"][0]
+    assert "ipd_multi_peak_blend" in res["contaminant_flags"][0]
